@@ -4,6 +4,7 @@ import {
   Camera,
   Check,
   CircleHelp,
+  Clock,
   Construction,
   Dog,
   Eye,
@@ -20,10 +21,10 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { INCIDENT_SEVERITY, formatAgo, formatTime } from '@safewalk/shared';
+import { INCIDENT_SEVERITY, formatAgo, formatDateTime, formatDuration, formatTime } from '@safewalk/shared';
 import { ApiError, apiGet, apiRequest } from '../lib/api.js';
 import { API_URL, TILE_ATTRIBUTION, TILE_URL } from '../lib/config.js';
-import { INCIDENT_CATEGORY_LABEL, INCIDENT_STATUS_LABEL, INCIDENT_STATUS_SHORT, SEVERITY_LABEL, incidentTone } from '../components/labels.js';
+import { INCIDENT_CATEGORY_LABEL, INCIDENT_STATUS_LABEL, INCIDENT_STATUS_SHORT, REVIEW_TARGET_LABEL, SEVERITY_LABEL, incidentTone } from '../components/labels.js';
 
 const CATEGORY_ICON = {
   SUSPICIOUS_ACTIVITY: Eye,
@@ -42,8 +43,28 @@ const FILTERS = [
   ['VERIFIED', 'Verified'],
   ['RESOLVED', 'Resolved'],
   ['REJECTED', 'Rejected'],
+  ['EXPIRED', 'Expired (never reviewed)'],
   ['ALL', 'All'],
 ];
+
+/** Re-render every 30 s so "due in" and "overdue by" stay current. */
+function useNow(intervalMs = 30_000) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), intervalMs);
+    return () => clearInterval(t);
+  }, [intervalMs]);
+  return now;
+}
+
+/** Review deadline of a pending incident (PLAN A27), worked out from the server's due time. */
+function reviewDue(i, now) {
+  if (i.status !== 'PENDING' || !i.review_due_at) return null;
+  const left = (new Date(i.review_due_at).getTime() - now) / 1000;
+  return left > 0
+    ? { overdue: false, text: `Due in ${formatDuration(left)}` }
+    : { overdue: true, text: `Overdue by ${formatDuration(-left)}` };
+}
 
 export function Category({ value }) {
   const Icon = CATEGORY_ICON[value] ?? CircleHelp;
@@ -162,7 +183,7 @@ function ReviewForm({ incident, accessToken, onDone }) {
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="review__actions">
         <button type="button" className="btn btn--primary" disabled={Boolean(busy)} onClick={() => act('verify')}>
-          <Check aria-hidden="true" /> {busy === 'verify' ? 'Saving…' : incident.status === 'PENDING' ? 'Verify and show on map' : 'Save changes'}
+          <Check aria-hidden="true" /> {busy === 'verify' ? 'Saving…' : incident.status === 'VERIFIED' ? 'Save changes' : 'Verify and show on map'}
         </button>
         {incident.status === 'VERIFIED' && (
           <button type="button" className="btn" disabled={Boolean(busy)} onClick={() => act('resolve')}>
@@ -170,14 +191,14 @@ function ReviewForm({ incident, accessToken, onDone }) {
           </button>
         )}
         <button type="button" className="btn" disabled={Boolean(busy)} onClick={() => act('reject')}>
-          <X aria-hidden="true" /> {busy === 'reject' ? 'Saving…' : incident.status === 'PENDING' ? 'Reject as false' : 'Remove from map'}
+          <X aria-hidden="true" /> {busy === 'reject' ? 'Saving…' : incident.status === 'VERIFIED' ? 'Remove from map' : 'Reject as false'}
         </button>
       </div>
     </form>
   );
 }
 
-function IncidentDetail({ groupId, accessToken, version, onChanged, onGone }) {
+function IncidentDetail({ groupId, accessToken, version, onChanged, onGone, now }) {
   const [incident, setIncident] = useState(null);
   const [state, setState] = useState('loading');
   const [error, setError] = useState(null);
@@ -229,6 +250,7 @@ function IncidentDetail({ groupId, accessToken, version, onChanged, onGone }) {
   const i = incident;
   const tone = incidentTone(i.status);
   const anonymous = i.reports.filter((r) => r.is_anonymous).length;
+  const due = reviewDue(i, now);
   return (
     <article className="pane glass" aria-labelledby="incident-title">
       <div className="pane__head">
@@ -246,6 +268,20 @@ function IncidentDetail({ groupId, accessToken, version, onChanged, onGone }) {
         {i.report_count} report{i.report_count > 1 ? 's' : ''} from {i.reporters} {i.reporters === 1 ? 'person' : 'people'}
         {i.auto_verified ? ' · verified automatically by matching reports' : i.reviewed_by ? ` · reviewed by ${i.reviewed_by}` : ''}
       </p>
+      {due && (
+        <p className={`pane__note due${due.overdue ? ' due--overdue' : ''}`}>
+          <Clock aria-hidden="true" className="due__icon" />
+          <span>
+            <strong>{due.text}.</strong> Review target for {SEVERITY_LABEL[i.severity_level].toLowerCase()} severity: {REVIEW_TARGET_LABEL[i.severity_level]} from the first report
+            ({formatTime(i.review_due_at)}). Students already see it as unconfirmed until {formatDateTime(i.visible_until)}.
+          </span>
+        </p>
+      )}
+      {i.status === 'EXPIRED' && (
+        <p className="pane__note">
+          Nobody reviewed it within 24 hours of the last report, so it left the students’ map {formatDateTime(i.expired_at)}. You can still verify it (it goes back on the map) or reject it.
+        </p>
+      )}
 
       <MapContainer key={i.group_id} className="pane__map" center={[i.location.lat, i.location.lng]} zoom={18} scrollWheelZoom={false}>
         <TileLayer url={TILE_URL} attribution={TILE_ATTRIBUTION} className="sw-dark-tiles" maxZoom={19} />
@@ -342,6 +378,8 @@ function IncidentDetail({ groupId, accessToken, version, onChanged, onGone }) {
 
 export default function ReportsPage({ accessToken, reports, filter, onFilter }) {
   const { incidents, status, error, pendingCount, version, reload } = reports;
+  const now = useNow();
+  const overdueCount = incidents.filter((i) => reviewDue(i, now)?.overdue).length;
   const [selectedId, setSelectedId] = useState(null);
 
   useEffect(() => {
@@ -392,8 +430,13 @@ export default function ReportsPage({ accessToken, reports, filter, onFilter }) 
 
       {pendingCount > 0 && (
         <div className="strip" role="status">
-          <strong>{pendingCount} report{pendingCount > 1 ? 's wait' : ' waits'} for review</strong>
-          <span>Verify what is real, reject what is false. Three matching reports within 50 m and 30 minutes verify themselves.</span>
+          <strong>
+            {pendingCount} report{pendingCount > 1 ? 's wait' : ' waits'} for review{overdueCount > 0 && `, ${overdueCount} overdue`}
+          </strong>
+          <span>
+            Students already see them as unconfirmed. Review targets: high 15 min, medium 1 hour, low 4 hours. Unreviewed reports leave the map 24 hours after the
+            last report. Three matching reports within 50 m and 30 minutes verify themselves.
+          </span>
         </div>
       )}
 
@@ -407,11 +450,12 @@ export default function ReportsPage({ accessToken, reports, filter, onFilter }) 
           <ul className="queue-panel" aria-label="Incidents">
             {incidents.map((i) => {
               const tone = incidentTone(i.status);
+              const due = reviewDue(i, now);
               return (
                 <li key={i.group_id}>
                   <button
                     type="button"
-                    className={`queue__row queue__row--report${i.group_id === selectedId ? ' queue__row--selected' : ''}`}
+                    className={`queue__row queue__row--report${i.group_id === selectedId ? ' queue__row--selected' : ''}${due?.overdue ? ' queue__row--overdue' : ''}`}
                     aria-current={i.group_id === selectedId}
                     onClick={() => setSelectedId(i.group_id)}
                   >
@@ -427,6 +471,7 @@ export default function ReportsPage({ accessToken, reports, filter, onFilter }) 
                         {i.photo_count > 0 && <Camera className="queue__icon" aria-label="has a photo" />}
                       </span>
                       <span className={`queue__note${tone === 'open' ? ' queue__note--open' : tone === 'done' ? ' queue__note--done' : ''}`}>{INCIDENT_STATUS_SHORT[i.status]}</span>
+                      {due && <span className={`queue__note due${due.overdue ? ' due--overdue' : ''}`}>{due.text}</span>}
                     </span>
                   </button>
                 </li>
@@ -434,7 +479,7 @@ export default function ReportsPage({ accessToken, reports, filter, onFilter }) 
             })}
           </ul>
           {selectedId && (
-            <IncidentDetail key={selectedId} groupId={selectedId} accessToken={accessToken} version={version} onChanged={reload} onGone={onGone} />
+            <IncidentDetail key={selectedId} groupId={selectedId} accessToken={accessToken} version={version} onChanged={reload} onGone={onGone} now={now} />
           )}
         </div>
       )}

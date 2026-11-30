@@ -326,7 +326,8 @@ class _JourneySheet extends StatelessWidget {
   }
 }
 
-/// Hazard check before walking (Module 3): verified incidents near the route.
+/// Hazard check before walking (Module 3): incidents near the route. Verified
+/// ones first, then reports security has not checked yet (PLAN A27).
 class _RouteHazards extends StatelessWidget {
   const _RouteHazards({required this.hazards});
   final List<Incident> hazards;
@@ -334,6 +335,8 @@ class _RouteHazards extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
+    final verified = [for (final h in hazards) if (!h.unconfirmed) h];
+    final unconfirmed = [for (final h in hazards) if (h.unconfirmed) h];
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -341,34 +344,59 @@ class _RouteHazards extends StatelessWidget {
         borderRadius: BorderRadius.circular(SwRadius.inner),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          const Icon(Icons.warning_amber_rounded, size: 18, color: SwColors.secondary),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              hazards.length == 1 ? '1 verified incident on this route' : '${hazards.length} verified incidents on this route',
-              style: text.titleSmall?.copyWith(color: SwColors.secondary),
-            ),
+        if (verified.isNotEmpty)
+          _HazardGroup(
+            icon: Icons.warning_amber_rounded,
+            title: verified.length == 1 ? '1 verified incident on this route' : '${verified.length} verified incidents on this route',
+            items: verified,
           ),
-        ]),
-        const SizedBox(height: 6),
-        for (final h in hazards.take(3))
-          InkWell(
-            onTap: () => showIncidentDetails(context, h),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              child: Row(children: [
-                Icon(categoryIcon(h.category), size: 18, color: SwColors.text2),
-                const SizedBox(width: 8),
-                Expanded(child: Text(categoryLabel(h.category))),
-                SeverityLabel(h.severity, suffix: ''),
-              ]),
-            ),
+        if (verified.isNotEmpty && unconfirmed.isNotEmpty) const SizedBox(height: 10),
+        if (unconfirmed.isNotEmpty)
+          _HazardGroup(
+            icon: Icons.help_outline_rounded,
+            title: unconfirmed.length == 1 ? 'Unconfirmed report nearby' : '${unconfirmed.length} unconfirmed reports nearby',
+            subtitle: 'Reported by students, not yet checked by USM Security.',
+            items: unconfirmed,
           ),
-        if (hazards.length > 3) Text('and ${hazards.length - 3} more', style: text.bodySmall),
         const SizedBox(height: 4),
         Text('Consider another way, or walk with someone.', style: text.bodySmall),
       ]),
     );
+  }
+}
+
+class _HazardGroup extends StatelessWidget {
+  const _HazardGroup({required this.icon, required this.title, required this.items, this.subtitle});
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final List<Incident> items;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Row(children: [
+        Icon(icon, size: 18, color: SwColors.secondary),
+        const SizedBox(width: 8),
+        Expanded(child: Text(title, style: text.titleSmall?.copyWith(color: SwColors.secondary))),
+      ]),
+      if (subtitle != null) Padding(padding: const EdgeInsets.only(top: 2), child: Text(subtitle!, style: text.bodySmall)),
+      const SizedBox(height: 6),
+      for (final h in items.take(3))
+        InkWell(
+          onTap: () => showIncidentDetails(context, h),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Row(children: [
+              Icon(categoryIcon(h.category), size: 18, color: SwColors.text2),
+              const SizedBox(width: 8),
+              Expanded(child: Text(categoryLabel(h.category))),
+              SeverityLabel(h.severity, suffix: ''),
+            ]),
+          ),
+        ),
+      if (items.length > 3) Text('and ${items.length - 3} more', style: text.bodySmall),
+    ]);
   }
 }

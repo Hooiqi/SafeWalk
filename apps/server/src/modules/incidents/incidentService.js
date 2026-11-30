@@ -1,23 +1,37 @@
-import { AUTO_VERIFY, INCIDENT_STATUS as S } from '@safewalk/shared';
+import cron from 'node-cron';
+import { AUTO_VERIFY, INCIDENT_STATUS as S, REVIEW_TARGET_MINUTES, UNCONFIRMED_VISIBLE_HOURS } from '@safewalk/shared';
 import { withTransaction } from '../../db/pool.js';
 import { HttpError, conflict, notFound } from '../../lib/errors.js';
 import { lineWkt, pointWkt } from '../../lib/geo.js';
 import { cleanPhoto } from './photoStorage.js';
 
 const iso = (d) => (d ? new Date(d).toISOString() : null);
+const HOUR_MS = 3_600_000;
+const VISIBLE_MS = UNCONFIRMED_VISIBLE_HOURS * HOUR_MS;
+
+/** Review deadline (PLAN A27): first report + target for the severity. Same rule as SQL incident_review_due. */
+export function reviewDueAt(firstReportedAt, severity) {
+  return new Date(new Date(firstReportedAt).getTime() + REVIEW_TARGET_MINUTES[severity] * 60_000);
+}
 
 const GROUP_COLUMNS = `
   g.group_id, g.category, g.severity_level, g.status, g.auto_verified, g.report_count,
-  g.created_at, g.last_reported_at, g.reviewed_at, g.resolved_at, g.public_note,
+  g.created_at, g.last_reported_at, g.reviewed_at, g.resolved_at, g.expired_at, g.public_note,
   st_y(g.centroid_geom::geometry) as lat, st_x(g.centroid_geom::geometry) as lng`;
 
 /** What anyone signed in may see about an incident. No reporter, no description, no photo. */
 export function toPublicIncident(row) {
+  const pending = row.status === S.PENDING;
   return {
     group_id: row.group_id,
     category: row.category,
     severity_level: row.severity_level,
     status: row.status,
+    // Shown to students before security has checked it (PLAN A27).
+    unconfirmed: pending,
+    // A pending incident leaves the map at this time unless reported again or reviewed.
+    visible_until: pending ? iso(new Date(row.last_reported_at).getTime() + VISIBLE_MS) : null,
+    expired_at: iso(row.expired_at),
     auto_verified: row.auto_verified,
     report_count: row.report_count,
     location: { lat: row.lat, lng: row.lng },
@@ -46,6 +60,7 @@ function toMyReport(row) {
     report_count: row.report_count,
     reviewed_at: iso(row.reviewed_at),
     resolved_at: iso(row.resolved_at),
+    expired_at: iso(row.expired_at),
     public_note: row.public_note ?? null,
   };
 }
@@ -54,16 +69,17 @@ const MY_REPORT_SQL = `
   select r.report_id, r.group_id, r.category, r.severity_level, r.description, r.is_anonymous,
          r.photo_url, r.submitted_at,
          st_y(r.report_geom::geometry) as lat, st_x(r.report_geom::geometry) as lng,
-         g.status as group_status, g.auto_verified, g.report_count, g.reviewed_at, g.resolved_at, g.public_note
+         g.status as group_status, g.auto_verified, g.report_count, g.reviewed_at, g.resolved_at, g.expired_at, g.public_note
     from public.incident_report r
     join public.incident_report_owner o on o.report_id = r.report_id
     join public.incident_group g on g.group_id = r.group_id`;
 
 // Staff actions (proposal Module 3 / Module 4 "Safety Report Management").
 // Each action names the statuses it may start from.
+// An expired incident (never reviewed in time) can still be verified or rejected.
 const ACTIONS = {
-  verify: { from: [S.PENDING, S.VERIFIED], to: S.VERIFIED },
-  reject: { from: [S.PENDING, S.VERIFIED], to: S.REJECTED },
+  verify: { from: [S.PENDING, S.VERIFIED, S.EXPIRED], to: S.VERIFIED },
+  reject: { from: [S.PENDING, S.VERIFIED, S.EXPIRED], to: S.REJECTED },
   resolve: { from: [S.VERIFIED], to: S.RESOLVED },
 };
 
@@ -78,9 +94,21 @@ const tooMany = (message) => new HttpError(429, 'RATE_LIMITED', message);
  * from enough different people fall within that radius and window, the
  * incident is verified without waiting for security.
  */
-export function createIncidentService({ pool, config, clock = () => new Date(), publisher, photoStorage }) {
+export function createIncidentService({ pool, config, clock = () => new Date(), publisher, photoStorage, logger }) {
   const radiusM = AUTO_VERIFY.RADIUS_M;
   const windowMs = AUTO_VERIFY.WINDOW_MINUTES * 60_000;
+  let task = null;
+
+  // Verified incidents, and pending ones reported again within the last 24 hours.
+  const VISIBLE_SQL = (since) => `(g.status = 'VERIFIED' or (g.status = 'PENDING' and g.last_reported_at > ${since}))`;
+  const visibleSince = () => new Date(clock().getTime() - VISIBLE_MS);
+
+  /** Staff only: when a review is due and whether it is late (PLAN A27). */
+  function reviewTiming(row) {
+    if (row.status !== S.PENDING) return { review_due_at: null, overdue: false };
+    const due = reviewDueAt(row.created_at, row.severity_level);
+    return { review_due_at: due.toISOString(), overdue: clock().getTime() > due.getTime() };
+  }
 
   async function loadGroup(db, groupId) {
     const { rows } = await db.query(`select ${GROUP_COLUMNS} from public.incident_group g where g.group_id = $1`, [groupId]);
@@ -250,11 +278,8 @@ export function createIncidentService({ pool, config, clock = () => new Date(), 
 
       if (!outcome.replay) {
         const group = await loadGroup(pool, outcome.groupId);
-        await announce(group, {
-          isNew: outcome.isNew,
-          statusChanged: outcome.autoVerified,
-          mapChanged: outcome.autoVerified || outcome.joinedVerified,
-        });
+        // Every report changes the map now: a new or updated unconfirmed pin, or a verified one.
+        await announce(group, { isNew: outcome.isNew, statusChanged: outcome.autoVerified, mapChanged: true });
       }
       return this.getMine(identity, outcome.reportId);
     },
@@ -306,48 +331,52 @@ export function createIncidentService({ pool, config, clock = () => new Date(), 
     },
 
     /**
-     * Shared safety map: verified incidents inside the visible area only
-     * (PostGIS bounding box, proposal 5.2.3 3B), highest severity first.
+     * Shared safety map inside the visible area (PostGIS bounding box,
+     * proposal 5.2.3 3B): verified incidents, plus pending ones still inside
+     * their 24-hour window, marked unconfirmed (PLAN A27). Verified first.
      */
     async inBounds({ south, west, north, east }, { limit = 200 } = {}) {
       const { rows } = await pool.query(
         `select ${GROUP_COLUMNS}
            from public.incident_group g
-          where g.status = 'VERIFIED'
+          where ${VISIBLE_SQL('$6')}
             and g.centroid_geom && st_makeenvelope($1, $2, $3, $4, 4326)::geography
-          order by g.severity_level desc, g.last_reported_at desc
+          order by (g.status = 'VERIFIED') desc, g.severity_level desc, g.last_reported_at desc
           limit $5`,
-        [west, south, east, north, limit + 1],
+        [west, south, east, north, limit + 1, visibleSince()],
       );
       return { incidents: rows.slice(0, limit).map(toPublicIncident), truncated: rows.length > limit };
     },
 
-    /** Module 1 integration: verified incidents within the radius of a planned route. */
+    /**
+     * Module 1 integration: incidents within the radius of a planned route,
+     * verified first, then unconfirmed ones (PLAN A27).
+     */
     async alongRoute(coordinates) {
       if (!coordinates?.length) return [];
       const geom = coordinates.length === 1 ? pointWkt({ lng: coordinates[0][0], lat: coordinates[0][1] }) : lineWkt(coordinates);
       const { rows } = await pool.query(
         `select ${GROUP_COLUMNS}, st_distance(g.centroid_geom, $1::geography) as distance_m
            from public.incident_group g
-          where g.status = 'VERIFIED' and st_dwithin(g.centroid_geom, $1::geography, $2)
-          order by g.severity_level desc, distance_m
+          where ${VISIBLE_SQL('$3')} and st_dwithin(g.centroid_geom, $1::geography, $2)
+          order by (g.status = 'VERIFIED') desc, g.severity_level desc, distance_m
           limit 20`,
-        [geom, radiusM],
+        [geom, radiusM, visibleSince()],
       );
       return rows.map((r) => ({ ...toPublicIncident(r), distance_from_route_m: Math.round(r.distance_m) }));
     },
 
-    /** Details of one incident: verified ones, or one the person reported. */
+    /** Details of one incident: verified, resolved or still-visible unconfirmed ones, or one the person reported. */
     async getPublic(identity, groupId) {
       const { rows } = await pool.query(
         `select ${GROUP_COLUMNS}
            from public.incident_group g
           where g.group_id = $1
-            and (g.status in ('VERIFIED', 'RESOLVED')
+            and (g.status in ('VERIFIED', 'RESOLVED') or ${VISIBLE_SQL('$3')}
                  or exists (select 1 from public.incident_report r
                               join public.incident_report_owner o on o.report_id = r.report_id
                              where r.group_id = g.group_id and o.user_id = $2))`,
-        [groupId, identity.userId],
+        [groupId, identity.userId, visibleSince()],
       );
       if (!rows[0]) throw notFound('Incident not found');
       return toPublicIncident(rows[0]);
@@ -367,12 +396,16 @@ export function createIncidentService({ pool, config, clock = () => new Date(), 
                   where r.group_id = g.group_id order by r.submitted_at desc limit 1) as latest_description
            from public.incident_group g
           where g.status = any($1::public.incident_status[])
-          order by (g.status = 'PENDING') desc, g.severity_level desc, g.last_reported_at desc
+          order by (g.status = 'PENDING') desc,
+                   -- pending: earliest review deadline first, so overdue ones lead (PLAN A27)
+                   case when g.status = 'PENDING' then public.incident_review_due(g.created_at, g.severity_level) end,
+                   g.severity_level desc, g.last_reported_at desc
           limit $2`,
         [statuses, limit],
       );
       return rows.map((r) => ({
         ...toPublicIncident(r),
+        ...reviewTiming(r),
         reporters: r.reporters,
         photo_count: r.photo_count,
         latest_description: r.latest_description,
@@ -421,6 +454,7 @@ export function createIncidentService({ pool, config, clock = () => new Date(), 
 
       return {
         ...toPublicIncident(g),
+        ...reviewTiming(g),
         staff_note: g.staff_note ?? null,
         reviewed_by: g.reviewed_by_name ?? null,
         reporters: reporters[0].n,
@@ -487,7 +521,7 @@ export function createIncidentService({ pool, config, clock = () => new Date(), 
       }
 
       const group = await loadGroup(pool, groupId);
-      const wasOnMap = before[0].status === S.VERIFIED;
+      const wasOnMap = before[0].status === S.VERIFIED || before[0].status === S.PENDING;
       await announce(group, {
         statusChanged: before[0].status !== group.status,
         mapChanged: wasOnMap || group.status === S.VERIFIED,
@@ -538,11 +572,46 @@ export function createIncidentService({ pool, config, clock = () => new Date(), 
 
       const group = await loadGroup(pool, targetId);
       publisher.incidentForStaff({ group_id: sourceId, merged_into: targetId, status: 'MERGED' });
-      await announce(group, {
-        statusChanged: result.statusDiffers,
-        mapChanged: result.sourceWasVerified || group.status === S.VERIFIED,
-      });
+      // Both incidents were open (pending or verified), so both were on the map.
+      await announce(group, { statusChanged: result.statusDiffers, mapChanged: true });
       return this.getForStaff(targetId);
+    },
+
+    // ---- Unconfirmed reports that nobody reviewed (PLAN A27) --------------
+
+    /** Close pending incidents whose 24-hour window has passed. Returns how many. */
+    async expireStale() {
+      const now = clock();
+      const { rows } = await pool.query(
+        `update public.incident_group
+            set status = 'EXPIRED', expired_at = $1, updated_at = $1
+          where status = 'PENDING' and last_reported_at <= $2
+          returning group_id`,
+        [now, new Date(now.getTime() - VISIBLE_MS)],
+      );
+      for (const { group_id } of rows) {
+        await announce(await loadGroup(pool, group_id), { statusChanged: true, mapChanged: true });
+      }
+      return rows.length;
+    },
+
+    start() {
+      let running = false;
+      task = cron.schedule(config.WATCHDOG_CRON, async () => {
+        if (running) return;
+        running = true;
+        try {
+          const n = await this.expireStale();
+          if (n) logger?.info({ expired: n }, 'unreviewed incident reports expired from the map');
+        } catch (err) {
+          logger?.error({ err }, 'incident expiry tick failed');
+        } finally {
+          running = false;
+        }
+      }, { name: 'incident-expiry' });
+    },
+    stop() {
+      task?.stop();
     },
   };
 }

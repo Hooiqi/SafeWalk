@@ -65,13 +65,17 @@ export const INCIDENT_CATEGORY_LABEL = {
 export const SEVERITY_LABEL = { LOW: 'Low', MEDIUM: 'Medium', HIGH: 'High' };
 
 export const INCIDENT_STATUS_LABEL = {
-  PENDING: 'Pending review',
+  PENDING: 'Pending review, shown as unconfirmed',
   VERIFIED: 'Verified, on the map',
   REJECTED: 'Rejected',
   RESOLVED: 'Resolved',
+  EXPIRED: 'Expired, never reviewed',
 };
 
-export const INCIDENT_STATUS_SHORT = { PENDING: 'Pending', VERIFIED: 'On the map', REJECTED: 'Rejected', RESOLVED: 'Resolved' };
+export const INCIDENT_STATUS_SHORT = { PENDING: 'Pending', VERIFIED: 'On the map', REJECTED: 'Rejected', RESOLVED: 'Resolved', EXPIRED: 'Expired' };
+
+/** Review target per severity, shown to staff (PLAN A27). Same numbers as REVIEW_TARGET_MINUTES. */
+export const REVIEW_TARGET_LABEL = { HIGH: '15 min', MEDIUM: '1 hour', LOW: '4 hours' };
 
 /** Pending needs security (apricot); verified is handled (periwinkle); closed ones are quiet. */
 export const incidentTone = (status) => (status === 'PENDING' ? 'open' : status === 'VERIFIED' ? 'done' : '');

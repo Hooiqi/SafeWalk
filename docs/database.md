@@ -46,6 +46,8 @@ with the code that uses it.
 | `incident_group.reviewed_at`, `resolved_at` | When security verified, rejected or resolved it |
 | `incident_group.public_note`, `staff_note` | A note everyone sees on the map; an internal note for security |
 | `incident_group.updated_at` | Auditing |
+| `incident_group.status` value `EXPIRED`, `incident_group.expired_at` | A pending incident nobody reviewed within 24 hours of the last report leaves the map (A27, `20261130000100`) |
+| `public.incident_review_due(first_reported, severity)` | Review deadline: first report + 15 min (HIGH), 1 h (MEDIUM) or 4 h (LOW); orders the staff queue (A27) |
 | `incident_report.category`, `severity_level` | What each person chose; the incident keeps the highest severity |
 | `incident_report.accuracy_m` | GPS accuracy when the pin is the phone's position |
 | `announcement.expires_at` | Optional end time: hidden from the app afterwards |
@@ -94,6 +96,8 @@ Defined in `20261106000200_auth_and_rls.sql`; tested in `apps/server/test/tracki
 | `alert_status_log` | read own alerts' log | read, insert as self | none |
 | `safe_point` | read active | read all, insert, update | none |
 | `announcement` | read live ones | read all, insert, update | none |
+| `incident_group` | read verified, and pending ones reported in the last 24 hours (A27) | read all, update | none |
+| `incident_report` | read own | read | none |
 
 Trips, location logs and alerts are written only by the Node server, which
 connects with the database connection string (table owner, bypasses RLS) and

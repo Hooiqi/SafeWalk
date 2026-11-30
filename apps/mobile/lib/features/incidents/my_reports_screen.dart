@@ -101,13 +101,16 @@ class _ReportCard extends StatelessWidget {
   final MyReport report;
 
   String _explain() => switch (report.status) {
-        IncidentStatus.pending => 'USM Security has not reviewed it yet. It appears on the map once verified, '
-            'or as soon as $autoVerifyReporters people report the same thing nearby within $autoVerifyWindowMinutes minutes.',
+        IncidentStatus.pending => 'Everyone can already see it on the safety map as unconfirmed, without your description. '
+            'USM Security has not reviewed it yet. It becomes verified when they confirm it, or as soon as '
+            '$autoVerifyReporters people report the same thing nearby within $autoVerifyWindowMinutes minutes.',
         IncidentStatus.verified => report.autoVerified
             ? 'Others reported the same thing nearby, so it is on the safety map for everyone.'
             : 'USM Security confirmed it. It is on the safety map for everyone.',
         IncidentStatus.resolved => 'USM Security has dealt with it. It is no longer on the map.',
         IncidentStatus.rejected => 'USM Security could not confirm it, so it is not on the map.',
+        IncidentStatus.expired => 'Nobody reviewed it within $unconfirmedVisibleHours hours of the last report, so it was taken off the map. '
+            'If the problem is still there, please report it again.',
         _ => '',
       };
 

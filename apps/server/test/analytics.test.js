@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { after, before, describe, it } from 'node:test';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
-import { durationStats } from '../src/modules/analytics/analyticsService.js';
+import { durationStats, withinTarget } from '../src/modules/analytics/analyticsService.js';
 import { CAMPUS, buildTestContainer, createStaff, createTestDatabase, createUser } from './helpers/env.js';
 
 // TEST FIXTURE DATA ONLY. Positions are offsets in metres from one point.
@@ -126,9 +126,9 @@ describe('campus safety analytics', () => {
     const r = (await analytics(7)).body.reports;
     assert.equal(r.reports, 6);
     assert.equal(r.incidents, 4);
-    assert.deepEqual(r.by_status, { PENDING: 1, VERIFIED: 2, REJECTED: 1, RESOLVED: 0 });
+    assert.deepEqual(r.by_status, { PENDING: 1, VERIFIED: 2, REJECTED: 1, RESOLVED: 0, EXPIRED: 0 });
     const lighting = r.by_category.find((c) => c.category === 'BROKEN_LIGHTING');
-    assert.deepEqual(lighting, { category: 'BROKEN_LIGHTING', reports: 3, incidents: 1, verified: 1, rejected: 0, resolved: 0, pending: 0 });
+    assert.deepEqual(lighting, { category: 'BROKEN_LIGHTING', reports: 3, incidents: 1, verified: 1, rejected: 0, resolved: 0, pending: 0, expired: 0 });
     assert.equal(r.by_category[0].category, 'BROKEN_LIGHTING', 'most reported first');
     assert.equal(r.review.decided, 3);
     assert.equal(r.review.rejected_rate, 0.333);
@@ -177,5 +177,34 @@ describe('campus safety analytics', () => {
   it('medians need at least three values', () => {
     assert.deepEqual(durationStats([10, 20]), { n: 2, median_s: null, p90_s: null });
     assert.deepEqual(durationStats([10, null, 30, 20]), { n: 3, median_s: 20, p90_s: 28 });
+  });
+
+  it('measures review targets per severity: on time, late, expired or still waiting past the deadline (PLAN A27)', () => {
+    const t = Date.parse('2026-11-11T20:00:00+08:00');
+    const m = (min) => new Date(t + min * 60_000);
+    const g = (severity_level, status, reviewedAfterMin, extra = {}) => ({
+      severity_level, status, created_at: m(0), auto_verified: false,
+      staff_reviewed: reviewedAfterMin !== null, reviewed_at: reviewedAfterMin === null ? null : m(reviewedAfterMin), ...extra,
+    });
+    const now = m(300);
+    const r = withinTarget([
+      g('HIGH', 'VERIFIED', 10), // on time (15 min)
+      g('HIGH', 'REJECTED', 14),
+      g('HIGH', 'VERIFIED', 20), // late
+      g('HIGH', 'VERIFIED', 1, { auto_verified: true, staff_reviewed: false }), // no staff needed: left out
+      g('MEDIUM', 'EXPIRED', null), // never reviewed: missed
+      g('MEDIUM', 'PENDING', null), // still waiting, deadline (60 min) passed: missed
+      g('LOW', 'PENDING', null, { created_at: m(200) }), // deadline not reached yet: not counted
+    ], now);
+    assert.deepEqual(r.HIGH, { target_min: 15, n: 3, on_time: 2, rate: 0.667 });
+    assert.deepEqual(r.MEDIUM, { target_min: 60, n: 2, on_time: 0, rate: null });
+    assert.deepEqual(r.LOW, { target_min: 240, n: 0, on_time: 0, rate: null });
+  });
+
+  it('the summary includes the review targets', async () => {
+    const w = (await analytics(7)).body.reports.review.within_target;
+    assert.deepEqual(Object.keys(w), ['HIGH', 'MEDIUM', 'LOW']);
+    // Two staff decisions in the fixtures (HIGH harassment and THEFT, both 10 minutes after the report).
+    assert.equal(w.HIGH.n + w.MEDIUM.n + w.LOW.n, 3, 'two decisions plus the pending LOW stray-animal report past 4 h');
   });
 });

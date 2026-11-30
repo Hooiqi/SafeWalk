@@ -70,7 +70,7 @@ class RoutePreview {
   /// True when OSRM was unreachable and the server used a straight-line estimate.
   final bool isEstimate;
 
-  /// Verified incidents within 50 m of the route (Module 3 hazard check).
+  /// Incidents within 50 m of the route (Module 3 hazard check), verified first, then unconfirmed.
   final List<Incident> hazards;
 }
 
@@ -412,6 +412,7 @@ class Incident {
     this.resolvedAt,
     this.publicNote,
     this.distanceFromRouteM,
+    this.visibleUntil,
   });
 
   factory Incident.fromJson(Map<String, dynamic> j) => Incident(
@@ -428,6 +429,7 @@ class Incident {
         resolvedAt: _date(j['resolved_at']),
         publicNote: j['public_note'] as String?,
         distanceFromRouteM: (j['distance_from_route_m'] as num?)?.toInt(),
+        visibleUntil: _date(j['visible_until']),
       );
 
   final String id;
@@ -443,6 +445,12 @@ class Incident {
   final DateTime? resolvedAt;
   final String? publicNote;
   final int? distanceFromRouteM;
+
+  /// Unconfirmed incidents only: when it leaves the map unless reported again or reviewed.
+  final DateTime? visibleUntil;
+
+  /// Reported but not yet checked by USM Security (PLAN A27).
+  bool get unconfirmed => status == IncidentStatus.pending;
 }
 
 /// One of the signed-in person's own reports, with the status of its incident.

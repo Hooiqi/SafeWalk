@@ -61,7 +61,7 @@ const mapBox = (user, around, half = 0.01) =>
 const sentTo = (event, room) => deps.publisher.sent.filter((s) => s.event === event && (!room || s.room === room));
 
 describe('submitting a report', () => {
-  it('stores a pending report that only its reporter can follow, and alerts security', async () => {
+  it('stores a pending report, shows it to everyone as unconfirmed without the description, and alerts security', async () => {
     const p = nextArea();
     const res = await report(students[0], p(0), { severity_level: 'LOW', category: 'BROKEN_LIGHTING', description: 'Street light out' });
     assert.equal(res.status, 201, JSON.stringify(res.body));
@@ -72,10 +72,17 @@ describe('submitting a report', () => {
     const mine = await request(app).get('/api/incidents/mine').set(auth(students[0]));
     assert.ok(mine.body.reports.some((r) => r.report_id === res.body.report_id));
 
-    // Not on the shared map, and not visible to someone else.
+    // On the shared map at once as unconfirmed (PLAN A27), without the reporter's words.
     const map = await mapBox(students[1], p(0));
-    assert.ok(!map.body.incidents.some((i) => i.group_id === res.body.group_id));
-    assert.equal((await request(app).get(`/api/incidents/${res.body.group_id}`).set(auth(students[1]))).status, 404);
+    const pin = map.body.incidents.find((i) => i.group_id === res.body.group_id);
+    assert.ok(pin, 'unconfirmed reports are on the map');
+    assert.equal(pin.status, 'PENDING');
+    assert.equal(pin.unconfirmed, true);
+    assert.equal(pin.report_count, 1);
+    assert.ok(!JSON.stringify(pin).includes('Street light out'), 'no description on the map');
+    const other = await request(app).get(`/api/incidents/${res.body.group_id}`).set(auth(students[1]));
+    assert.equal(other.status, 200);
+    assert.ok(!JSON.stringify(other.body).includes('Street light out'));
     assert.equal((await request(app).get(`/api/incidents/${res.body.group_id}`).set(auth(students[0]))).status, 200);
 
     // Security's review queue hears about it immediately.
@@ -168,7 +175,10 @@ describe('crowdsourced auto-verification (3 people, 50 m, 30 minutes)', () => {
     // Every reporter is told; every app user reloads the map.
     const told = sentTo(E.INCIDENT_STATUS).map((s) => s.room);
     for (const s of students.slice(0, 3)) assert.ok(told.includes(`user:${s.id}`));
-    assert.equal(sentTo(E.INCIDENT_MAP, 'app-users').length, 1);
+    // The map updated for each report: two unconfirmed updates, then verified.
+    const mapEvents = sentTo(E.INCIDENT_MAP, 'app-users').filter((e) => e.payload.group_id === c.body.group_id);
+    assert.deepEqual(mapEvents.map((e) => e.payload.status), ['PENDING', 'PENDING', 'VERIFIED']);
+    assert.equal(pin.unconfirmed, false);
   });
 
   it('does not count reports more than 50 m apart', async () => {
@@ -403,6 +413,23 @@ describe('row level security for reports', () => {
     }
   }
 
+  it('students also see unconfirmed incidents inside their 24-hour window, never expired ones (PLAN A27)', async () => {
+    // RLS compares with the database clock, so these rows use real time.
+    const { rows } = await deps.pool.query(
+      `insert into public.incident_group (category, severity_level, centroid_geom, created_at, last_reported_at, status)
+       values ('OTHER', 'LOW', st_point(100.3, 5.35)::geography, now() - interval '2 hours', now() - interval '1 hour', 'PENDING'),
+              ('OTHER', 'LOW', st_point(100.3, 5.35)::geography, now() - interval '30 hours', now() - interval '25 hours', 'PENDING'),
+              ('OTHER', 'LOW', st_point(100.3, 5.35)::geography, now() - interval '30 hours', now() - interval '25 hours', 'EXPIRED')
+       returning group_id`,
+    );
+    const ids = rows.map((r) => r.group_id);
+    const outsider = await createUser(deps.pool, { name: 'Outsider Two Sample' });
+    const seen = await asUser(outsider, `select group_id from public.incident_group where group_id in ('${ids.join("','")}')`);
+    assert.deepEqual(seen.map((r) => r.group_id), [ids[0]]);
+    assert.equal((await asUser(officer, `select count(*)::int as n from public.incident_group where group_id in ('${ids.join("','")}')`))[0].n, 3);
+    await deps.pool.query('delete from public.incident_group where group_id = any($1::uuid[])', [ids]);
+  });
+
   it('students see verified incidents and their own reports only', async () => {
     const outsider = await createUser(deps.pool, { name: 'Outsider Sample' });
     const groups = await asUser(outsider, `select distinct status from public.incident_group`);
@@ -416,5 +443,126 @@ describe('row level security for reports', () => {
     assert.ok(reports[0].n > 0);
     const owners = await asUser(officer, `select count(*)::int as n from public.incident_report_owner`);
     assert.equal(owners[0].n, 0);
+  });
+});
+
+describe('unconfirmed reports and review targets (PLAN A27)', () => {
+  const H = 3600;
+  // Incidents left pending by earlier tests would also expire or crowd the staff list.
+  beforeEach(() => deps.pool.query(`update public.incident_group set status = 'REJECTED' where status = 'PENDING'`));
+  const staffList = (status = 'OPEN') => request(app).get('/api/staff/incidents').query({ status }).set(auth(officer));
+  const onMap = async (groupId, p) => (await mapBox(students[4], p(0))).body.incidents.find((i) => i.group_id === groupId);
+
+  it('stays on the map for 24 hours after the latest matching report, then expires and tells everyone', async () => {
+    const p = nextArea();
+    const first = await report(students[0], p(0), { category: 'STRAY_ANIMAL', severity_level: 'LOW' });
+    deps.clock.advance(20 * 60);
+    const second = await report(students[1], p(10), { category: 'STRAY_ANIMAL', severity_level: 'LOW' });
+    assert.equal(second.body.group_id, first.body.group_id, 'joined the same incident');
+    const pin = await onMap(first.body.group_id, p);
+    assert.equal(pin.visible_until, new Date(deps.clock().getTime() + 24 * H * 1000).toISOString());
+
+    // 24 h after the FIRST report: still visible, because the second one restarted the clock.
+    deps.clock.advance(24 * H - 20 * 60 + 60);
+    assert.equal(await deps.incidentService.expireStale(), 0);
+    assert.ok(await onMap(first.body.group_id, p));
+
+    // 24 h after the latest report: off the map, closed as EXPIRED.
+    deps.publisher.sent.length = 0;
+    deps.clock.advance(20 * 60);
+    assert.equal(await deps.incidentService.expireStale(), 1);
+    assert.equal(await deps.incidentService.expireStale(), 0, 'only once');
+    assert.equal(await onMap(first.body.group_id, p), undefined);
+    assert.equal((await request(app).get(`/api/incidents/${first.body.group_id}`).set(auth(students[4]))).status, 404);
+
+    const mine = await request(app).get('/api/incidents/mine').set(auth(students[0]));
+    const r = mine.body.reports.find((x) => x.report_id === first.body.report_id);
+    assert.equal(r.status, 'EXPIRED');
+    assert.ok(r.expired_at);
+    assert.ok(sentTo(E.INCIDENT_STATUS).some((e) => e.room === `user:${students[1].id}` && e.payload.status === 'EXPIRED'));
+    assert.equal(sentTo(E.INCIDENT_MAP, 'app-users').at(-1).payload.status, 'EXPIRED');
+    assert.ok(sentTo(E.INCIDENT_UPDATED, 'staff').length >= 1);
+
+    // Leaves the staff queue, still found under All.
+    assert.ok(!(await staffList()).body.incidents.some((i) => i.group_id === first.body.group_id));
+    assert.ok((await staffList('ALL')).body.incidents.some((i) => i.group_id === first.body.group_id));
+    assert.ok((await staffList('EXPIRED')).body.incidents.some((i) => i.group_id === first.body.group_id));
+
+    // Security can still decide on it; verifying puts it back on the map.
+    const v = await request(app).post(`/api/staff/incidents/${first.body.group_id}/verify`).set(auth(officer)).send({});
+    assert.equal(v.status, 200, JSON.stringify(v.body));
+    assert.equal((await onMap(first.body.group_id, p)).status, 'VERIFIED');
+  });
+
+  it('a verified incident never expires', async () => {
+    const p = nextArea();
+    const a = await report(students[2], p(0), { category: 'UNSAFE_PATH' });
+    await request(app).post(`/api/staff/incidents/${a.body.group_id}/verify`).set(auth(officer)).send({});
+    deps.clock.advance(48 * H);
+    await deps.incidentService.expireStale();
+    assert.equal((await onMap(a.body.group_id, p)).status, 'VERIFIED');
+  });
+
+  it('gives staff a review deadline by severity from the first report, and lists the most urgent first', async () => {
+    const p = nextArea();
+    const t0 = deps.clock().getTime();
+    const low = await report(students[0], p(0), { category: 'OTHER', severity_level: 'LOW' });
+    deps.clock.advance(60);
+    const med = await report(students[1], p(3000), { category: 'THEFT', severity_level: 'MEDIUM' });
+    deps.clock.advance(60);
+    const high = await report(students[2], p(6000), { category: 'HARASSMENT', severity_level: 'HIGH' });
+
+    for (const x of [low, med, high]) assert.equal(x.status, 201, JSON.stringify(x.body));
+    const list = (await staffList()).body.incidents.filter((i) => [low, med, high].some((x) => x.body.group_id === i.group_id));
+    assert.deepEqual(list.map((i) => i.severity_level), ['HIGH', 'MEDIUM', 'LOW'], 'earliest deadline first');
+    const byId = Object.fromEntries(list.map((i) => [i.group_id, i]));
+    assert.equal(byId[high.body.group_id].review_due_at, new Date(t0 + 120_000 + 15 * 60_000).toISOString());
+    assert.equal(byId[med.body.group_id].review_due_at, new Date(t0 + 60_000 + 60 * 60_000).toISOString());
+    assert.equal(byId[low.body.group_id].review_due_at, new Date(t0 + 4 * H * 1000).toISOString());
+    assert.ok(list.every((i) => i.overdue === false));
+
+    deps.clock.advance(16 * 60);
+    const later = await request(app).get(`/api/staff/incidents/${high.body.group_id}`).set(auth(officer));
+    assert.equal(later.body.overdue, true);
+    // Students never see staff deadlines.
+    const pin = (await mapBox(students[4], p(6000))).body.incidents.find((i) => i.group_id === high.body.group_id);
+    assert.ok(pin);
+    assert.equal(pin.review_due_at, undefined);
+    assert.equal(pin.overdue, undefined);
+
+    // Once reviewed there is no deadline any more.
+    const v = await request(app).post(`/api/staff/incidents/${high.body.group_id}/verify`).set(auth(officer)).send({});
+    assert.equal(v.body.review_due_at, null);
+    assert.equal(v.body.overdue, false);
+  });
+
+  it('a later, more severe report tightens the deadline, still counted from the first report', async () => {
+    const p = nextArea();
+    const t0 = deps.clock().getTime();
+    const a = await report(students[3], p(0), { category: 'SUSPICIOUS_ACTIVITY', severity_level: 'MEDIUM' });
+    deps.clock.advance(20 * 60);
+    const b = await report(students[4], p(10), { category: 'SUSPICIOUS_ACTIVITY', severity_level: 'HIGH' });
+    assert.equal(b.body.group_id, a.body.group_id);
+    const d = (await request(app).get(`/api/staff/incidents/${a.body.group_id}`).set(auth(officer))).body;
+    assert.equal(d.severity_level, 'HIGH');
+    assert.equal(d.review_due_at, new Date(t0 + 15 * 60_000).toISOString());
+    assert.equal(d.overdue, true, 'already past 15 minutes from the first report');
+  });
+
+  it('the walk warning lists verified incidents first, then unconfirmed ones', async () => {
+    const p = nextArea();
+    const pending = await report(students[0], p(0), { category: 'STRAY_ANIMAL', severity_level: 'HIGH' });
+    const confirmed = await report(students[1], p(0, 30), { category: 'BROKEN_LIGHTING', severity_level: 'LOW' });
+    await request(app).post(`/api/staff/incidents/${confirmed.body.group_id}/verify`).set(auth(officer)).send({});
+    const preview = await request(app)
+      .post('/api/trips/route-preview')
+      .set(auth(students[2]))
+      .send({ origin: p(-20), destination: p(20, 30) });
+    assert.equal(preview.status, 200, JSON.stringify(preview.body));
+    const ids = preview.body.hazards.map((h) => h.group_id);
+    assert.ok(ids.indexOf(confirmed.body.group_id) < ids.indexOf(pending.body.group_id));
+    const unconf = preview.body.hazards.find((h) => h.group_id === pending.body.group_id);
+    assert.equal(unconf.unconfirmed, true);
+    assert.equal(unconf.description, undefined);
   });
 });

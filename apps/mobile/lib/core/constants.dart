@@ -63,7 +63,12 @@ class IncidentStatus {
   static const verified = 'VERIFIED';
   static const rejected = 'REJECTED';
   static const resolved = 'RESOLVED';
+  /// Pending and never reviewed: left the map 24 hours after the last report (PLAN A27).
+  static const expired = 'EXPIRED';
 }
+
+/// Pending reports are shown as unconfirmed for this long after the latest one (PLAN A27).
+const unconfirmedVisibleHours = 24;
 
 /// Proposal Module 3: 3 or more people, within 50 m, over 30 minutes.
 const autoVerifyReporters = 3;

@@ -73,6 +73,12 @@
 .queue__type svg { width: 15px; height: 15px; }
 .queue__note { font-size: var(--text-sm); color: var(--color-muted); }
 .queue__note--open { color: var(--color-accent-2); }
+/* Review targets (PLAN A27): overdue pending reports are marked in apricot and listed first. */
+.due { color: var(--color-muted); }
+.due--overdue { color: var(--color-accent-2); font-weight: 600; }
+p.due { display: flex; gap: var(--space-xs); align-items: flex-start; }
+.due__icon { flex: none; width: 16px; height: 16px; margin-top: 2px; }
+.queue__row--overdue { box-shadow: inset 3px 0 0 var(--color-accent-2); }
 .queue__note--done { color: var(--color-accent); }
 .queue__side { display: grid; justify-items: end; gap: var(--space-3xs); font-size: var(--text-sm); }
 
@@ -245,6 +251,7 @@ ul.queue-panel { list-style: none; margin: 0; }
 .segmented__btn--on { background: color-mix(in oklab, var(--color-light) 10%, transparent); color: var(--color-ink); }
 .segmented__btn:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: var(--space-2xs); padding: var(--space-2xs); border-radius: var(--radius-card); background: var(--color-paper-2); }
+.stats--flush { padding: 0; background: transparent; }
 .stat { display: grid; gap: var(--space-3xs); align-content: start; padding: var(--space-md); }
 .stat__label { font-size: var(--text-sm); font-weight: 500; color: var(--color-muted); }
 .stat__value { font-size: var(--text-2xl); font-weight: 600; line-height: 1.15; }

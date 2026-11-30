@@ -69,7 +69,18 @@ export const INCIDENT_STATUS = Object.freeze({
   VERIFIED: 'VERIFIED',
   REJECTED: 'REJECTED',
   RESOLVED: 'RESOLVED',
+  // Pending and never reviewed: taken off the map after UNCONFIRMED_VISIBLE_HOURS (PLAN A27).
+  EXPIRED: 'EXPIRED',
 });
+
+/**
+ * Supervisor-requested change (docs/PLAN.md A27). A pending report is shown to
+ * students at once as "unconfirmed", for this long after the latest matching
+ * report; security should review it within the target for its severity,
+ * counted from the first report.
+ */
+export const UNCONFIRMED_VISIBLE_HOURS = 24;
+export const REVIEW_TARGET_MINUTES = Object.freeze({ HIGH: 15, MEDIUM: 60, LOW: 240 });
 
 /** Proposal Module 3: 3 or more users, within 50 m, over a 30-minute window. */
 export const AUTO_VERIFY = Object.freeze({ MIN_REPORTERS: 3, RADIUS_M: 50, WINDOW_MINUTES: 30 });

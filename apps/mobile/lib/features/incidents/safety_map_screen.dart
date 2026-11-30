@@ -20,8 +20,9 @@ import 'incident_ui.dart';
 /// The server refuses larger areas (proposal 5.2.3 3B: only what is in view).
 const _maxSpanDegrees = 0.5;
 
-/// Module 3: colour-coded safety map of verified incidents. Only the visible
-/// area is loaded, and it reloads when security changes a verified incident.
+/// Module 3: colour-coded safety map. Verified incidents, plus reports security
+/// has not checked yet, drawn as unconfirmed (PLAN A27). Only the visible area
+/// is loaded, and it reloads whenever an incident on the map changes.
 class SafetyMapScreen extends StatefulWidget {
   const SafetyMapScreen({super.key});
   @override
@@ -164,7 +165,7 @@ class _SafetyMapScreenState extends State<SafetyMapScreen> {
                 borderRadius: BorderRadius.circular(SwRadius.inner),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                  child: Text('No verified incidents in this area.', style: text.bodySmall),
+                  child: Text('No incidents reported in this area.', style: text.bodySmall),
                 ),
               ),
             ],
@@ -186,14 +187,21 @@ class _Legend extends StatelessWidget {
         borderRadius: BorderRadius.circular(SwRadius.inner),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          child: Row(children: [
-            Expanded(
-              child: Text('Verified incidents', style: Theme.of(context).textTheme.bodySmall?.copyWith(color: SwColors.text2)),
-            ),
-            for (final s in IncidentSeverity.all) ...[
-              const SizedBox(width: 10),
-              SeverityLabel(s, suffix: ''),
-            ],
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              Expanded(
+                child: Text('Severity', style: Theme.of(context).textTheme.bodySmall?.copyWith(color: SwColors.text2)),
+              ),
+              for (final s in IncidentSeverity.all) ...[
+                const SizedBox(width: 10),
+                SeverityLabel(s, suffix: ''),
+              ],
+            ]),
+            const SizedBox(height: 6),
+            const Wrap(spacing: 16, runSpacing: 4, children: [
+              PinKey(unconfirmed: false),
+              PinKey(unconfirmed: true),
+            ]),
           ]),
         ),
       );

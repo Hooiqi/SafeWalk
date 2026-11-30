@@ -1,3 +1,6 @@
+import { REVIEW_TARGET_MINUTES } from '@safewalk/shared';
+import { reviewDueAt } from '../incidents/incidentService.js';
+
 /**
  * Module 4: campus safety analytics (proposal Module 4 "analyse campus safety
  * data"; section 6 "provide exact data to help the university allocate
@@ -33,6 +36,29 @@ export function durationStats(values) {
   };
   if (v.length < MIN_SAMPLE) return { n: v.length, median_s: null, p90_s: null };
   return { n: v.length, median_s: round(pct(0.5)), p90_s: round(pct(0.9)) };
+}
+
+/**
+ * Review targets met, per severity (PLAN A27). Counts every incident whose
+ * deadline has a result: decided by staff (on time if decided by the
+ * deadline), expired without review, or still pending past its deadline (both
+ * missed). Auto-verified incidents never needed staff, so they are left out.
+ */
+export function withinTarget(groups, now) {
+  const out = Object.fromEntries(['HIGH', 'MEDIUM', 'LOW'].map((s) => [s, { target_min: REVIEW_TARGET_MINUTES[s], n: 0, on_time: 0, rate: null }]));
+  for (const g of groups) {
+    if (g.auto_verified) continue;
+    const due = reviewDueAt(g.created_at, g.severity_level).getTime();
+    const bucket = out[g.severity_level];
+    if (g.staff_reviewed && g.reviewed_at) {
+      bucket.n += 1;
+      if (new Date(g.reviewed_at).getTime() <= due) bucket.on_time += 1;
+    } else if (g.status === 'EXPIRED' || (g.status === 'PENDING' && now.getTime() > due)) {
+      bucket.n += 1;
+    }
+  }
+  for (const b of Object.values(out)) b.rate = b.n >= MIN_SAMPLE ? round(b.on_time / b.n, 3) : null;
+  return out;
 }
 
 export function createAnalyticsService({ pool, clock = () => new Date() }) {
@@ -85,27 +111,30 @@ export function createAnalyticsService({ pool, clock = () => new Date() }) {
       [from, to],
     );
     const groups = await pool.query(
-      `select category, status, auto_verified, verified_by is not null as staff_reviewed,
+      `select category, status, severity_level, auto_verified, verified_by is not null as staff_reviewed,
+              created_at, reviewed_at,
               extract(epoch from reviewed_at - created_at) as review_s,
               extract(epoch from resolved_at - created_at) as resolve_s
          from public.incident_group where created_at >= $1 and created_at < $2`,
       [from, to],
     );
     const categories = {};
-    for (const r of byCategory.rows) categories[r.category] = { reports: r.reports, incidents: 0, verified: 0, rejected: 0, resolved: 0, pending: 0 };
+    const empty = () => ({ incidents: 0, verified: 0, rejected: 0, resolved: 0, pending: 0, expired: 0 });
+    for (const r of byCategory.rows) categories[r.category] = { reports: r.reports, ...empty() };
     for (const g of groups.rows) {
-      const c = (categories[g.category] ??= { reports: 0, incidents: 0, verified: 0, rejected: 0, resolved: 0, pending: 0 });
+      const c = (categories[g.category] ??= { reports: 0, ...empty() });
       c.incidents += 1;
       c[g.status.toLowerCase()] += 1;
     }
     const all = groups.rows;
     const count = (s) => all.filter((g) => g.status === s).length;
-    const decided = all.filter((g) => g.status !== 'PENDING').length;
+    // Expired means nobody decided, so it is not counted as a decision.
+    const decided = all.filter((g) => g.status !== 'PENDING' && g.status !== 'EXPIRED').length;
     const confirmed = count('VERIFIED') + count('RESOLVED');
     return {
       reports: byCategory.rows.reduce((t, r) => t + r.reports, 0),
       incidents: all.length,
-      by_status: { PENDING: count('PENDING'), VERIFIED: count('VERIFIED'), REJECTED: count('REJECTED'), RESOLVED: count('RESOLVED') },
+      by_status: { PENDING: count('PENDING'), VERIFIED: count('VERIFIED'), REJECTED: count('REJECTED'), RESOLVED: count('RESOLVED'), EXPIRED: count('EXPIRED') },
       by_category: Object.entries(categories)
         .map(([category, c]) => ({ category, ...c }))
         .sort((a, b) => b.reports - a.reports || b.incidents - a.incidents),
@@ -118,6 +147,7 @@ export function createAnalyticsService({ pool, clock = () => new Date() }) {
         // Time from first report to a staff decision (auto-verified excluded).
         time_to_review: durationStats(all.filter((g) => !g.auto_verified).map((g) => num(g.review_s))),
         time_to_resolve: durationStats(all.map((g) => num(g.resolve_s))),
+        within_target: withinTarget(all, to),
       },
     };
   }

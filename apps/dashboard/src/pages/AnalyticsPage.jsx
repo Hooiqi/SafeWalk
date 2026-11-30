@@ -4,7 +4,7 @@ import { Download, RotateCw } from 'lucide-react';
 import { formatDateTime, formatDuration } from '@safewalk/shared';
 import { apiGet } from '../lib/api.js';
 import { TILE_ATTRIBUTION, TILE_URL } from '../lib/config.js';
-import { INCIDENT_CATEGORY_LABEL, SEVERITY_LABEL } from '../components/labels.js';
+import { INCIDENT_CATEGORY_LABEL, REVIEW_TARGET_LABEL, SEVERITY_LABEL } from '../components/labels.js';
 import { Category } from './ReportsPage.jsx';
 
 const RANGES = [
@@ -367,6 +367,28 @@ export default function AnalyticsPage({ accessToken }) {
               sub={data.journeys.started ? `${data.journeys.escalated} escalated to security (${pct(data.journeys.escalation_rate)})` : 'No journeys in this period'}
             />
           </div>
+
+          <section className="glass panel">
+            <h2 className="panel__title">Reports reviewed within target</h2>
+            <p className="muted small">
+              Time from the first report to a security decision. Reports that expired unreviewed, or are still waiting past their deadline, count as missed.
+              Reports verified automatically by 3 people are left out.
+            </p>
+            <div className="stats stats--flush">
+              {['HIGH', 'MEDIUM', 'LOW'].map((sev) => {
+                const w = data.reports.review.within_target[sev];
+                return (
+                  <Stat
+                    key={sev}
+                    label={`${SEVERITY_LABEL[sev]} severity, target ${REVIEW_TARGET_LABEL[sev]}`}
+                    value={pct(w.rate)}
+                    empty={w.n ? `${w.on_time} of ${w.n} on time (too few for a percentage)` : 'No reports reviewed yet'}
+                    sub={w.rate === null ? null : `${w.on_time} of ${w.n} on time`}
+                  />
+                );
+              })}
+            </div>
+          </section>
 
           <section className="glass panel">
             <h2 className="panel__title">Reports and alerts over time</h2>

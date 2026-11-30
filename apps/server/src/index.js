@@ -6,7 +6,7 @@ import { attachSocketServer } from './realtime/socketServer.js';
 
 const config = loadConfig();
 const deps = await createContainer(config);
-const { logger, pool, watchdog, announcementService } = deps;
+const { logger, pool, watchdog, announcementService, incidentService } = deps;
 
 const httpServer = createServer(createApp(deps));
 const io = attachSocketServer(httpServer, deps);
@@ -18,12 +18,14 @@ httpServer.listen(config.PORT, () => {
   }
   watchdog.start();
   announcementService.start();
+  incidentService.start();
 });
 
 async function shutdown(signal) {
   logger.info({ signal }, 'shutting down');
   watchdog.stop();
   announcementService.stop();
+  incidentService.stop();
   io.close();
   httpServer.close();
   await pool.end();

@@ -51,7 +51,7 @@ export function tripRoutes({ tripService, routing, incidentService }) {
     validate({ body: z.object({ origin: latLngSchema, destination: latLngSchema }).strict() }),
     async (req, res) => {
       const route = await routing.walkingRoute(req.valid.body.origin, req.valid.body.destination);
-      // Hazard check before walking (Module 3 integration): verified incidents near the route.
+      // Hazard check before walking (Module 3 integration): verified and unconfirmed incidents near the route.
       const hazards = incidentService ? await incidentService.alongRoute(route.geometry?.coordinates) : [];
       res.json({ ...route, hazards });
     },

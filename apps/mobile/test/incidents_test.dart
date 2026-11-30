@@ -13,6 +13,7 @@ import 'package:safewalk/core/api_client.dart';
 import 'package:safewalk/core/constants.dart';
 import 'package:safewalk/data/models.dart';
 import 'package:safewalk/data/repositories.dart';
+import 'package:safewalk/features/incidents/incident_ui.dart';
 import 'package:safewalk/features/incidents/my_reports_screen.dart';
 import 'package:safewalk/features/incidents/report_incident_screen.dart';
 import 'package:safewalk/services/location_service.dart';
@@ -59,6 +60,8 @@ const onePixelPng = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 8
 
 /// HTTP fake that records requests and answers per path.
 class Recorder {
+  Recorder({List<Map<String, dynamic>>? mine}) : mine = mine ?? [myReportJson()];
+  final List<Map<String, dynamic>> mine;
   final requests = <http.Request>[];
   late final client = MockClient((req) async {
     requests.add(req);
@@ -68,7 +71,7 @@ class Recorder {
     if (path == '/api/incidents/map') {
       return http.Response(jsonEncode({'incidents': [incidentJson()], 'truncated': false}), 200);
     }
-    if (path == '/api/incidents/mine') return http.Response(jsonEncode({'reports': [myReportJson()]}), 200);
+    if (path == '/api/incidents/mine') return http.Response(jsonEncode({'reports': mine}), 200);
     return http.Response('{}', 404);
   });
   late final repo = IncidentsRepository(ApiClient(httpClient: client, tokenProvider: () => 't', baseUrl: 'http://api.test'));
@@ -233,5 +236,47 @@ void main() {
     expect(find.text('Verified by USM Security'), findsOneWidget);
     expect(find.text('From USM Security: Lights repaired soon'), findsOneWidget);
     unawaited(realtime.events$.close());
+  });
+
+  group('unconfirmed reports (PLAN A27)', () {
+    test('a pending incident is unconfirmed and knows when it leaves the map', () {
+      final i = Incident.fromJson({...incidentJson(status: 'PENDING'), 'visible_until': '2026-11-11T13:10:00.000Z'});
+      expect(i.unconfirmed, isTrue);
+      expect(i.visibleUntil, DateTime.utc(2026, 11, 11, 13, 10));
+      expect(Incident.fromJson(incidentJson()).unconfirmed, isFalse);
+      expect(reportStatusBadge('EXPIRED').$1, 'Expired, not reviewed');
+    });
+
+    testWidgets('pins say unconfirmed to screen readers; the details say security has not checked it', (tester) async {
+      final pending = Incident.fromJson({...incidentJson(status: 'PENDING'), 'visible_until': '2026-11-11T13:10:00.000Z'});
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => Column(children: [
+              SizedBox(width: 34, height: 34, child: IncidentPin(incident: pending, onTap: () => showIncidentDetails(context, pending))),
+              SizedBox(width: 34, height: 34, child: IncidentPin(incident: Incident.fromJson(incidentJson()))),
+            ]),
+          ),
+        ),
+      ));
+      expect(find.bySemanticsLabel('Harassment, High severity, unconfirmed'), findsOneWidget);
+      expect(find.bySemanticsLabel('Harassment, High severity'), findsOneWidget);
+      await tester.tap(find.byType(IncidentPin).first);
+      await tester.pumpAndSettle();
+      expect(find.text('Unconfirmed'), findsOneWidget);
+      expect(find.textContaining('Not yet checked by USM Security'), findsOneWidget);
+      expect(find.text('Shown until'), findsOneWidget);
+    });
+
+    testWidgets('my reports explain an expired report', (tester) async {
+      final rec = Recorder(mine: [myReportJson(status: 'EXPIRED')]);
+      await tester.pumpWidget(MultiProvider(
+        providers: [Provider.value(value: rec.repo), Provider<RealtimeChannel>.value(value: FakeRealtime())],
+        child: const MaterialApp(home: MyReportsScreen()),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text('Expired, not reviewed'), findsOneWidget);
+      expect(find.textContaining('please report it again'), findsOneWidget);
+    });
   });
 }

@@ -72,6 +72,7 @@ IconData severityIcon(String s) => switch (s) {
       IncidentStatus.verified => (autoVerified ? 'Verified by matching reports' : 'Verified by USM Security', BadgeTone.done),
       IncidentStatus.resolved => ('Resolved', BadgeTone.done),
       IncidentStatus.rejected => ('Not confirmed', BadgeTone.neutral),
+      IncidentStatus.expired => ('Expired, not reviewed', BadgeTone.neutral),
       _ => (status, BadgeTone.neutral),
     };
 
@@ -93,27 +94,54 @@ class SeverityLabel extends StatelessWidget {
 }
 
 /// A pin on the safety map: the category icon on a disc in the severity colour.
+/// Unconfirmed incidents (not yet checked by security) are a hollow ring in the
+/// severity colour instead of a filled disc, and say so to screen readers.
 class IncidentPin extends StatelessWidget {
   const IncidentPin({super.key, required this.incident, this.onTap});
   final Incident incident;
   final VoidCallback? onTap;
 
   @override
-  Widget build(BuildContext context) => Semantics(
-        button: onTap != null,
-        label: '${categoryLabel(incident.category)}, ${severityLabel(incident.severity)} severity',
-        child: GestureDetector(
-          onTap: onTap,
-          child: Container(
-            decoration: BoxDecoration(
-              color: severityColor(incident.severity),
-              shape: BoxShape.circle,
-              border: Border.all(color: SwColors.background, width: 2.5),
-            ),
-            child: Icon(categoryIcon(incident.category), size: 18, color: SwColors.onAccent),
+  Widget build(BuildContext context) {
+    final color = severityColor(incident.severity);
+    final unconfirmed = incident.unconfirmed;
+    return Semantics(
+      button: onTap != null,
+      label: '${categoryLabel(incident.category)}, ${severityLabel(incident.severity)} severity${unconfirmed ? ', unconfirmed' : ''}',
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          decoration: BoxDecoration(
+            color: unconfirmed ? SwColors.background : color,
+            shape: BoxShape.circle,
+            border: Border.all(color: unconfirmed ? color : SwColors.background, width: 2.5),
+          ),
+          child: Icon(categoryIcon(incident.category), size: 18, color: unconfirmed ? color : SwColors.onAccent),
+        ),
+      ),
+    );
+  }
+}
+
+/// The two pin styles, for map legends.
+class PinKey extends StatelessWidget {
+  const PinKey({super.key, required this.unconfirmed});
+  final bool unconfirmed;
+
+  @override
+  Widget build(BuildContext context) => Row(mainAxisSize: MainAxisSize.min, children: [
+        Container(
+          width: 14,
+          height: 14,
+          decoration: BoxDecoration(
+            color: unconfirmed ? Colors.transparent : SwColors.text2,
+            shape: BoxShape.circle,
+            border: Border.all(color: SwColors.text2, width: 2),
           ),
         ),
-      );
+        const SizedBox(width: 6),
+        Text(unconfirmed ? 'Unconfirmed' : 'Verified', style: Theme.of(context).textTheme.bodySmall?.copyWith(color: SwColors.text2)),
+      ]);
 }
 
 /// Details of one incident, opened from the map or a route warning.
@@ -122,13 +150,16 @@ Future<void> showIncidentDetails(BuildContext context, Incident i) => showModalB
       showDragHandle: true,
       builder: (ctx) {
         final text = Theme.of(ctx).textTheme;
-        final howVerified = i.status == IncidentStatus.resolved
-            ? 'Resolved by USM Security ${formatDateTime(i.resolvedAt)}'
-            : i.autoVerified
-                ? 'Verified because ${i.reportCount} people reported it nearby within $autoVerifyWindowMinutes minutes'
-                : 'Verified by USM Security';
+        final howVerified = i.unconfirmed
+            ? 'Not yet checked by USM Security. Shown so you can take care; it is removed if security finds it false.'
+            : i.status == IncidentStatus.resolved
+                ? 'Resolved by USM Security ${formatDateTime(i.resolvedAt)}'
+                : i.autoVerified
+                    ? 'Verified because ${i.reportCount} people reported it nearby within $autoVerifyWindowMinutes minutes'
+                    : 'Verified by USM Security';
+        // Scrolls on short screens, where a bottom sheet gets only part of the height.
         return SafeArea(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
             child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
               Row(children: [
@@ -137,15 +168,19 @@ Future<void> showIncidentDetails(BuildContext context, Incident i) => showModalB
                 Expanded(child: Text(categoryLabel(i.category), style: text.titleLarge)),
               ]),
               const SizedBox(height: 10),
-              SeverityLabel(i.severity),
+              Wrap(spacing: 12, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                SeverityLabel(i.severity),
+                if (i.unconfirmed) const StatusBadge('Unconfirmed', tone: BadgeTone.warning),
+              ]),
               const SizedBox(height: 14),
               _Fact('Reports', '${i.reportCount}'),
               _Fact('First reported', formatDateTime(i.firstReportedAt)),
               _Fact('Last reported', formatDateTime(i.lastReportedAt)),
               if (i.distanceFromRouteM != null) _Fact('From your route', formatDistance(i.distanceFromRouteM)),
+              if (i.unconfirmed && i.visibleUntil != null) _Fact('Shown until', formatDateTime(i.visibleUntil)),
               const SizedBox(height: 10),
               Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Icon(Icons.verified_outlined, size: 18, color: SwColors.primary),
+                Icon(i.unconfirmed ? Icons.help_outline_rounded : Icons.verified_outlined, size: 18, color: i.unconfirmed ? SwColors.secondary : SwColors.primary),
                 const SizedBox(width: 8),
                 Expanded(child: Text(howVerified, style: text.bodyMedium)),
               ]),
