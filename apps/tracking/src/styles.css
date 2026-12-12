@@ -1,0 +1,42 @@
+/* Hallmark · shape: app screen · genre: modern-minimal · theme: Dusk (by request) · redesign: full
+ * nav: none, the wordmark inside the panel · signature: the live map with the status in smoked glass over it · states: loading, error, expired, not found, full · dusk: none/periwinkle-apricot/glass
+ * axes: dark/grotesk-sans/cool · posture: committed · contrast: pass · v2.0.0 */
+/* Hallmark · pre-emit critique: P4 H5 E4 S5 R5 V4 · weakest: E, glass over a live map needs a legible panel; the panel keeps the Dusk glass recipe with its lit edge and a solid fallback without backdrop-filter */
+
+/* Phone first: the map on top, the panel below on slate. */
+.layout { display: grid; grid-template-rows: minmax(52dvh, 1fr) auto; min-height: 100dvh; }
+.map { min-height: 52dvh; height: 100%; }
+
+.panel { display: grid; gap: var(--space-sm); align-content: start; padding: var(--space-lg) var(--space-md) var(--space-xl); border-radius: var(--radius-card) var(--radius-card) 0 0; }
+.panel__header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); margin-bottom: var(--space-xs); }
+.panel__who { font-weight: 600; color: var(--color-ink); }
+.panel__title { font-size: var(--text-display); line-height: 1.12; text-wrap: balance; }
+.panel__detail { color: var(--color-ink-2); }
+
+.facts { display: grid; margin: var(--space-xs) 0 0; }
+.facts__row { display: grid; grid-template-columns: 9rem minmax(0, 1fr); gap: var(--space-sm); padding: var(--space-xs) 0; border-top: var(--rule-hair) solid color-mix(in oklab, var(--color-light) 8%, transparent); }
+.facts dt { font-size: var(--text-sm); font-weight: 500; color: var(--color-muted); }
+.facts dd { margin: 0; font-weight: 500; }
+
+.strip { display: grid; justify-content: start; gap: var(--space-3xs); }
+.footnote { font-size: var(--text-sm); color: var(--color-muted); }
+
+/* Messages: expired, not found, failed */
+.message { display: grid; place-items: center; min-height: 100dvh; padding: var(--space-md); }
+.message__card { display: grid; gap: var(--space-sm); max-width: 440px; padding: var(--space-xl); }
+.message__card h1 { font-size: var(--text-display); text-wrap: balance; }
+.message__card code { font-size: var(--text-sm); }
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .panel { background: var(--color-paper-2); }
+}
+
+/* Tablet and desktop: the map fills the screen, the panel floats over it in glass. */
+@media (min-width: 60rem) {
+  .layout { display: block; position: relative; height: 100dvh; }
+  .map { position: absolute; inset: 0; height: 100%; }
+  .panel {
+    position: absolute; z-index: var(--z-raised); top: var(--space-lg); right: var(--space-lg);
+    width: min(400px, 40vw); max-height: calc(100dvh - 2 * var(--space-lg)); overflow-y: auto; padding: var(--space-xl) var(--space-lg); border-radius: var(--radius-card);
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "name": "safewalk",
+  "private": true,
+  "description": "SafeWalk campus safety platform for Universiti Sains Malaysia (CAT304 Group 12)",
+  "workspaces": [
+    "packages/shared",
+    "apps/server",
+    "apps/tracking",
+    "apps/landing",
+    "apps/dashboard"
+  ],
+  "scripts": {
+    "dev:server": "npm run dev -w @safewalk/server",
+    "dev:tracking": "npm run dev -w @safewalk/tracking",
+    "dev:dashboard": "npm run dev -w @safewalk/dashboard",
+    "test": "npm test -w @safewalk/server",
+    "build": "npm run build -w @safewalk/tracking && npm run build -w @safewalk/dashboard && npm run build -w @safewalk/landing",
+    "dev:landing": "npm run dev -w @safewalk/landing",
+    "build:site": "node scripts/build-site.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

@@ -1,0 +1,33 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+coverage/
+
+# Flutter / Dart
+apps/mobile/.dart_tool/
+apps/mobile/build/
+apps/mobile/.flutter-plugins
+apps/mobile/.flutter-plugins-dependencies
+apps/mobile/.packages
+apps/mobile/ios/Pods/
+apps/mobile/android/.gradle/
+apps/mobile/android/local.properties
+apps/mobile/android/app/google-services.json
+apps/mobile/ios/Runner/GoogleService-Info.plist
+supabase/.temp/
+supabase/.branches/
+
+# Hallmark design-lint working files
+.hallmark/
+.data/
+
+# Supabase Studio saved SQL (may contain staff emails)
+supabase/snippets/
+
+# Website build (scripts/build-site.mjs) and its local settings
+site/
+deploy/site.json
